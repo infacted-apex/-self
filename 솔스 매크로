@@ -294,7 +294,7 @@ local LocalPlayer = Services.Players.LocalPlayer
 
 -- ✅ [사용자 요청] 2026 Halloween 기능(오브 & 미니언 자동 사냥)은 얼리 테스터만 사용 가능.
 -- 유저네임 기준, 대소문자 무시 + 대문자 I / 소문자 l 헷갈림 무시. (RG_Acurx는 오타 대비로 RG_Acrux도 같이 넣음)
-local HALLOWEEN_EARLY_TESTERS = { "ER_Acrux", "RG_Acrux", "ROBERXDVG" }
+local HALLOWEEN_EARLY_TESTERS = { "RG_Acurx", "RG_Acrux", "ROBERXDVG" }
 local IsHalloweenTester = false
 do
     local function norm(n) return (tostring(n or ""):lower():gsub("l", "i")) end
@@ -7279,7 +7279,7 @@ do
         ENGAGE_DIST = 35,              -- 이 거리 안이면 스킬 + 뺑뺑이, 밖이면 걸어서 접근만
         ORBIT_RADIUS = 14,             -- 미니언과 뺑뺑이 돌 때 유지할 거리
         ORB_ENGAGE_DIST = 15,          -- ✅ 오브는 이 거리 안으로 붙어서 부숨 (밖이면 걸어서 접근만)
-        ORB_ORBIT_RADIUS = 6,          -- ✅ 오브를 부술 때는 가까이서 작게 돎
+        ORB_ORBIT_RADIUS = 6,          -- (지금은 안 씀 - 오브는 회전 없이 서서 부숨)
         ORBIT_LEAD_DEG = 40,           -- 원을 따라 얼마나 앞쪽 지점으로 걸어갈지
         ORBIT_FLIP_MIN = 3,            -- 도는 방향을 바꾸는 간격(초, 최소~최대 랜덤)
         ORBIT_FLIP_MAX = 6,
@@ -7299,7 +7299,7 @@ do
     -- 유저네임과 달랐다: "RG_Acurx"(목록) vs "RG_Acrux"(실제). 실제 이름을 추가하고, 화면에서
     -- 구분이 안 되는 대문자 I와 소문자 l은 같은 글자로 취급해서 비교한다(IEsenciaI 같은 이름 대비).
     local ORB_HUNT_EXCEPTION_PLAYERS = {
-        "ER_Acrux", "RG_Acurx", "RN_Gelidness", "ROBERXDVG", "IEsenciaI", "BJ_RP", "9gn0va", "Haster5910",
+        "RG_Acrux", "RG_Acurx", "RN_Gelidness", "ROBERXDVG", "IEsenciaI", "BJ_RP", "9gn0va", "Haster5910",
     }
     local function normalizePlayerName(name)
         return (string.lower(name or ""):gsub("l", "i"))
@@ -8514,15 +8514,20 @@ do
                 continue
             end
 
-            -- 가까우면 뺑뺑이 돌면서 스킬
-            if tick() > nextFlip then
-                orbitDir = -orbitDir
-                nextFlip = tick() + HCFG.ORBIT_FLIP_MIN + math.random() * (HCFG.ORBIT_FLIP_MAX - HCFG.ORBIT_FLIP_MIN)
+            -- 가까우면 스킬. 미니언은 뺑뺑이 돌면서, 오브는 ✅ [사용자 요청] 회전 없이 그 자리에 서서.
+            if attackingOrb then
+                if flat(hrp.AssemblyLinearVelocity).Magnitude > 1 then
+                    hum:MoveTo(hrp.Position) -- 걷던 중이면 멈춤
+                end
+            else
+                if tick() > nextFlip then
+                    orbitDir = -orbitDir
+                    nextFlip = tick() + HCFG.ORBIT_FLIP_MIN + math.random() * (HCFG.ORBIT_FLIP_MAX - HCFG.ORBIT_FLIP_MIN)
+                end
+                local walkTo = orbitPoint(hrp.Position, focusPos, orbitDir, minions, focus, HCFG.ORBIT_RADIUS)
+                hum:MoveTo(walkTo)
+                autoJump(hrp, hum, walkTo)
             end
-            local walkTo = orbitPoint(hrp.Position, focusPos, orbitDir, minions, focus,
-                attackingOrb and HCFG.ORB_ORBIT_RADIUS or HCFG.ORBIT_RADIUS)
-            hum:MoveTo(walkTo)
-            autoJump(hrp, hum, walkTo)
             if attackingOrb then
                 SetCurrentAction(string.format("오브 사냥 - 오브 공격 중 (거리 %d)", math.floor(dist)))
             else
@@ -10047,11 +10052,12 @@ end
 -- ✅ [사용자 요청] 낚시 위치 여러 곳 - 기타 설정 탭의 "낚시 위치" 드롭다운에서 고른 자리에서만 낚시한다.
 -- (자동으로 자리를 옮기지 않음). 1번이 원래 쓰던 자리(Place1).
 getgenv()._FishingSpots = {
-    Vector3.new(72.6785, 87.0000, -351.9299), -- 1. 원래 자리
-    Vector3.new(67.2111, 87.0000, -342.8269), -- 2
-    Vector3.new(68.8551, 87.0000, -333.0687), -- 3
-    Vector3.new(70.5976, 88.0200, -322.6544), -- 4
-    Vector3.new(64.9961, 88.0000, -311.1653), -- 5
+    -- ✅ [사용자 요청] 새 자리 2곳을 1, 2번에 넣고, 기존 1~3번은 3~5번으로 밀고, 기존 4, 5번은 삭제
+    Vector3.new(49.4166, 99.0000, -264.0000), -- 1 (새 자리)
+    Vector3.new(62.0211, 99.0500, -243.0703), -- 2 (새 자리)
+    Vector3.new(72.6785, 87.0000, -351.9299), -- 3 (예전 1번 = 원래 자리)
+    Vector3.new(67.2111, 87.0000, -342.8269), -- 4 (예전 2번)
+    Vector3.new(68.8551, 87.0000, -333.0687), -- 5 (예전 3번)
 }
 getgenv()._FishingSpotIndex = getgenv()._FishingSpotIndex or 1
 
@@ -10184,29 +10190,203 @@ local function updateAutoFishState()
                 -- 지난번에 버튼을 찾았던 낚시 HUD(배경 투명도 0.4 ImageLabel)를 기억해뒀다가 그 안을
                 -- 먼저 찾아보고, 거기 없을 때만 예전과 똑같은 전체 탐색을 한다(찾는 조건은 동일).
                 local cachedCastRoot = nil
-                local function tryClickCastButtonIn(img1)
+                local lastCastButton = nil -- 마지막으로 누른 Fish 버튼 (안 먹혔을 때 다시 누르기용)
+
+                -- ✅ [사용자 요청] 잡은 물고기 확인 창 닫기 기준:
+                --   미니게임을 성공하면 확인 창 ImageLabel의 Size가 {0.185, 250}, {0.185, 250}이 된다.
+                --   그 창이 뜨면 X를 0.01초 간격으로 연타하고, Size가 한 번 더 바뀌면(닫히기 시작)
+                --   X가 눌린 걸로 보고 멈춘다.
+                local function isResultWindowSize(sz)
+                    return math.abs(sz.X.Scale - 0.185) < 0.001 and math.abs(sz.X.Offset - 250) < 0.5
+                        and math.abs(sz.Y.Scale - 0.185) < 0.001 and math.abs(sz.Y.Offset - 250) < 0.5
+                end
+                -- ✅ [버그 수정] 확인 창 찾기:
+                --   - MainInterface 밖(다른 ScreenGui)에 있을 수도 있어서 PlayerGui 전체에서 찾는다
+                --   - 원래부터 그 Size인 다른 ImageLabel을 확인 창으로 착각하지 않게, 릴링 시작 때
+                --     이미 그 Size였던 것들은 빼고 "새로 그 Size가 된" ImageLabel만 확인 창으로 본다
+                -- ✅ [렉 수정] 예전엔 PlayerGui 전체를 0.05초마다 훑어서 창이 열리고 닫힐 때 렉이 폭증했다.
+                -- 이제는 낚시 패널 안은 0.05초마다 / MainInterface 전체는 0.5초마다만 찾는다.
+                -- 확인 창 안의 X 버튼 = 원래 방식 그대로: ScrollingFrame을 가진 ImageLabel 안의 첫 ImageButton
+                -- (Fish 버튼은 절대 X로 보지 않음)
+                local function findCloseButtonIn(root)
+                    -- (원래 매크로와 똑같이 root의 자손만 본다 - root 자신은 제외)
+                    for _, subImg in ipairs(root:GetDescendants()) do
+                        if subImg:IsA("ImageLabel") and subImg:FindFirstChildWhichIsA("ScrollingFrame") then
+                            for _, btn in ipairs(subImg:GetDescendants()) do
+                                if btn:IsA("ImageButton") and btn ~= lastCastButton
+                                    and not (lastCastButton and lastCastButton:IsDescendantOf(btn)) then
+                                    return btn
+                                end
+                            end
+                        end
+                    end
+                    return nil
+                end
+                -- X 버튼 찾기: 1) 원래 방식(ScrollingFrame을 가진 ImageLabel 안의 첫 ImageButton)
+                --              2) 없으면 이름이나 글자가 Close / X / × 인 버튼
+                -- (Fish 버튼은 절대 X로 보지 않음)
+                local function findCloseButtonNear(window)
+                    local btn = findCloseButtonIn(window)
+                    if btn then return btn end
+                    for _, d in ipairs(window:GetDescendants()) do
+                        if d:IsA("GuiButton") and d ~= lastCastButton
+                            and not (lastCastButton and lastCastButton:IsDescendantOf(d)) then
+                            local name = d.Name:lower()
+                            local text = d:IsA("TextButton") and d.Text:gsub("%s+", ""):lower() or ""
+                            if name:find("close") or name == "x" or name:find("exit")
+                                or text == "x" or text == "×" or text == "✕" then
+                                return d
+                            end
+                        end
+                    end
+                    return nil
+                end
+                -- ✅ [버그 수정] 확인 창은 낚시 패널 그 자체(Fish 버튼이 들어 있는 ImageLabel)가 크기만 바뀌어
+                -- "Fish Caught!" 창이 되는 구조였다. 예전엔 Fish 버튼이 든 UI를 확인 창 후보에서 빼버려서
+                -- 아예 못 찾았다. 이제는 낚시 패널 자신을 먼저 보고, 그 안의 UI도 본다.
+                local function findResultWindow(searchRoot)
+                    if not (searchRoot and searchRoot.Parent) then return nil end
+                    if searchRoot:IsA("ImageLabel") and isResultWindowSize(searchRoot.Size) then
+                        return searchRoot
+                    end
+                    for _, d in ipairs(searchRoot:GetDescendants()) do
+                        if d:IsA("ImageLabel") and isResultWindowSize(d.Size) then
+                            return d
+                        end
+                    end
+                    return nil
+                end
+                local function closeResultWindow(mainUI, root)
+                    -- 1) 확인 창(새로 그 Size가 된 ImageLabel)이 뜰 때까지 최대 5초 기다림 (못 낚았으면 안 뜸)
+                    local window = nil
+                    local waitStart = tick()
+                    local lastWideSearch = 0
+                    while Settings.Sols.autoFishActive and tick() - waitStart < 5 do
+                        window = findResultWindow(root) -- 낚시 패널 안 (작아서 자주 찾아도 가벼움)
+                        if not window and tick() - lastWideSearch > 0.5 then
+                            lastWideSearch = tick()
+                            window = findResultWindow(mainUI) -- MainInterface 전체는 가끔만
+                        end
+                        if window then break end
+                        task.wait(0.05)
+                    end
+                    if not window then
+                        warn("[낚시] 확인 창(Size {0.185,250},{0.185,250})을 5초 안에 못 찾음 - X 건너뜀")
+                        return false
+                    end
+
+                    -- 2) X 연타 (0.01초 간격) -> 창의 Size가 바뀌면 멈춤 (최대 6초)
+                    -- ✅ [버그 수정] 예전엔 창 안의 "첫 번째 ImageButton"을 X로 봐서 Fish 버튼을 누르는 경우가 있었다
+                    local closeBtn = findCloseButtonNear(window) or (root and findCloseButtonNear(root))
+                    local inset = game:GetService("GuiService"):GetGuiInset().Y
+                    local lastIndicatorAt = 0
+                    local start = tick()
+                    while Settings.Sols.autoFishActive and tick() - start < 6 do
+                        if not window.Parent or not isResultWindowSize(window.Size) then
+                            return true -- Size가 바뀜 = X가 눌림
+                        end
+                        if not (closeBtn and closeBtn.Parent) then
+                            closeBtn = findCloseButtonNear(window) or (root and findCloseButtonNear(root))
+                        end
+                        if closeBtn and closeBtn.AbsoluteSize.X > 0 then
+                            local absPos, absSize = closeBtn.AbsolutePosition, closeBtn.AbsoluteSize
+                            local cx = absPos.X + absSize.X / 2
+                            local cy = absPos.Y + absSize.Y / 2 + inset
+                            Services.VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+                            Services.VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+                            if tick() - lastIndicatorAt > 0.1 then
+                                lastIndicatorAt = tick()
+                                showPremiumIndicator(cx, cy)
+                            end
+                        end
+                        task.wait(0.01)
+                    end
+                    return false
+                end
+
+                -- ✅ [사용자 요청] Fish 버튼은 글자가 "Exit"로 바뀔 때까지 연타한다 (Exit = 낚싯대를 던진 상태).
+                -- 누르기 전에 매번 글자를 확인해서, Exit가 된 뒤에 한 번 더 눌러 취소되는 일이 없게 한다.
+                -- 버튼(과 같은 줄의 형제 UI) 안의 글자 목록
+                local function collectTexts(root)
+                    local out = {}
+                    local function norm(t) return (tostring(t or ""):gsub("<[^>]->", ""):gsub("%s+", ""):lower()) end
+                    if root:IsA("TextButton") or root:IsA("TextLabel") then table.insert(out, norm(root.Text)) end
+                    for _, d in ipairs(root:GetDescendants()) do
+                        if d:IsA("TextLabel") or d:IsA("TextButton") then
+                            table.insert(out, norm(d.Text))
+                        end
+                    end
+                    return out
+                end
+                local function isExitText(btn)
+                    for _, t in ipairs(collectTexts(btn)) do
+                        if t == "exit" then return true end
+                    end
+                    return false
+                end
+                local function textSignature(btn)
+                    return table.concat(collectTexts(btn), "|")
+                end
+
+                -- Fish 버튼 찾기만 (누르지 않음)
+                local function findCastButtonIn(img1)
                     for _, img2 in ipairs(img1:GetDescendants()) do
                         if img2:IsA("ImageLabel") then
                             local textCount = 0
                             for _, ch2 in ipairs(img2:GetChildren()) do
-                                if ch2:IsA("TextLabel") then
-                                    textCount = textCount + 1
-                                end
+                                if ch2:IsA("TextLabel") then textCount = textCount + 1 end
                             end
-
                             if textCount == 4 then
                                 for _, img3 in ipairs(img2:GetDescendants()) do
                                     if img3:IsA("ImageLabel") and img3:FindFirstChildWhichIsA("UIListLayout") then
                                         for _, btn in ipairs(img3:GetChildren()) do
                                             if btn:IsA("ImageButton") and btn.LayoutOrder == 0 then
-                                                clickExactly(btn)
-                                                return true
+                                                return btn
                                             end
                                         end
                                     end
                                 end
                             end
                         end
+                    end
+                    return nil
+                end
+
+                -- ✅ [사용자 요청] Fish 버튼을 Exit가 될 때까지 누른다.
+                -- ✅ [버그 수정] 글자가 정확히 "Exit"로 안 잡히면 10초 동안 계속 눌러서(던지기/취소 반복)
+                -- 낚시가 시작을 못 했다. 이제는 "버튼 글자가 누르기 전과 달라짐"도 눌린 걸로 보고,
+                -- 버튼이 사라져도 눌린 걸로 본다. 클릭 간격도 0.35초로 늘려 글자가 바뀔 시간을 준다.
+                local castDebugLogged = false
+                local function tryClickCastButtonIn(img1)
+                    local btn = findCastButtonIn(img1)
+                    if not btn then return false end
+                    lastCastButton = btn
+                    if isExitText(btn) then return true end -- 이미 던진 상태
+                    local before = textSignature(btn)
+                    local start = tick()
+                    while Settings.Sols.autoFishActive and tick() - start < 6 do
+                        if not btn.Parent then
+                            btn = findCastButtonIn(img1)
+                            if not btn then return false end
+                            lastCastButton = btn
+                            before = textSignature(btn)
+                        end
+                        if isExitText(btn) then return true end
+                        clickExactly(btn)
+                        local t = tick()
+                        while tick() - t < 0.35 do
+                            task.wait(0.03)
+                            -- 글자가 Exit가 됐거나, 글자가 바뀌었거나, 버튼이 사라졌으면 눌린 것
+                            if isExitText(btn) or textSignature(btn) ~= before
+                                or not btn.Parent or not btn.Visible then
+                                return true
+                            end
+                        end
+                    end
+                    if not castDebugLogged then
+                        castDebugLogged = true
+                        warn("[낚시] Fish 버튼을 눌러도 글자가 안 바뀜 - 버튼: " .. btn:GetFullName()
+                            .. " / 글자: " .. textSignature(btn))
                     end
                     return false
                 end
@@ -10632,28 +10812,16 @@ local function updateAutoFishState()
                                                     -- ✅ [사용자 요청] 올타임 통계에도 같이 누적
                                                     getgenv()._AllTimeAddFishCaught()
                                                 end
-
-                                                task.wait(2.5)
+                                                -- ✅ [효율] 예전엔 여기서 무조건 2.5초 기다린 뒤 X(확인 창 닫기)를
+                                                -- 눌렀다. 이제 아래에서 확인 창이 뜨는 즉시 누른다.
                                             end
 
                                             -- ! - Safe 1
-                                            SetCurrentAction("낚시 - 잡은 물고기 확인 창 닫는 중")
-                                            local clickedClose = false
-                                            for _, subImg in ipairs(rootImageLabel:GetDescendants()) do
-                                                if subImg:IsA("ImageLabel") and subImg:FindFirstChildWhichIsA("ScrollingFrame") then
-                                                    for _, btn in ipairs(subImg:GetDescendants()) do
-                                                        if btn:IsA("ImageButton") then
-                                                            clickExactly(btn)
-                                                            clickedClose = true
-                                                            lastActivityTime = tick() -- [ACT] Safe1 close
-                                                            break
-                                                        end
-                                                    end
-                                                end
-                                                if clickedClose then break end
-                                            end
-
-                                            task.wait(0.75)
+                                            -- ✅ [사용자 요청] 확인 창(Size {0.185,250},{0.185,250})이 뜨면 X를 연타하고,
+                                            -- Size가 바뀌면 바로 다음 Fish로 (Fish는 글자가 Exit가 될 때까지 연타)
+                                            SetCurrentAction("낚시 - 잡은 물고기 확인 창 닫는 중 (X)")
+                                            closeResultWindow(mainUI, rootImageLabel)
+                                            lastActivityTime = tick() -- [ACT] Safe1 close
 
                                             -- ! - Flexibility
                                             local didYield2 = doFlexibility()
@@ -10681,10 +10849,10 @@ local function updateAutoFishState()
                                                 break
                                             end
                                         else
-                                            task.wait(0.5)
+                                            task.wait(0.2) -- ✅ [효율] Fish 버튼이 아직 안 떴으면 짧게 기다렸다 다시 확인 (예전 0.5초)
                                         end
                                     end
-                                    task.wait(0.5)
+                                    task.wait(0.1) -- ✅ [효율] 다음 낚시까지 대기 (예전 0.5초)
                                 end
                             end
 
