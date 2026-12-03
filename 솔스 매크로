@@ -10257,11 +10257,12 @@ local function updateAutoFishState()
                     return nil
                 end
                 local function closeResultWindow(mainUI, root)
-                    -- 1) 확인 창(새로 그 Size가 된 ImageLabel)이 뜰 때까지 최대 5초 기다림 (못 낚았으면 안 뜸)
+                    -- 1) 확인 창(새로 그 Size가 된 ImageLabel)이 뜰 때까지 최대 2초 기다림 (못 낚았으면 안 뜸)
                     local window = nil
                     local waitStart = tick()
                     local lastWideSearch = 0
-                    while Settings.Sols.autoFishActive and tick() - waitStart < 5 do
+                    -- (Fish를 누를 때 X도 같이 누르므로 여기서는 2초만 기다림)
+                    while Settings.Sols.autoFishActive and tick() - waitStart < 2 do
                         window = findResultWindow(root) -- 낚시 패널 안 (작아서 자주 찾아도 가벼움)
                         if not window and tick() - lastWideSearch > 0.5 then
                             lastWideSearch = tick()
@@ -10271,8 +10272,7 @@ local function updateAutoFishState()
                         task.wait(0.05)
                     end
                     if not window then
-                        warn("[낚시] 확인 창(Size {0.185,250},{0.185,250})을 5초 안에 못 찾음 - X 건너뜀")
-                        return false
+                        return false -- 못 찾으면 그냥 넘어감 (Fish 누를 때 X도 같이 누름)
                     end
 
                     -- 2) X 연타 (0.01초 간격) -> 창의 Size가 바뀌면 멈춤 (최대 6초)
@@ -10357,6 +10357,18 @@ local function updateAutoFishState()
                 -- 낚시가 시작을 못 했다. 이제는 "버튼 글자가 누르기 전과 달라짐"도 눌린 걸로 보고,
                 -- 버튼이 사라져도 눌린 걸로 본다. 클릭 간격도 0.35초로 늘려 글자가 바뀔 시간을 준다.
                 local castDebugLogged = false
+                -- ✅ [사용자 요청 - 임시방편] 확인 창의 X가 안 눌려서 Fish를 못 누르는 경우가 있어서,
+                -- Fish를 누를 때마다 바로 앞에 X도 같이 누른다 (X -> Fish 순서로 반복).
+                -- X는 화면에 있을 때만 누르고(Visible/크기 확인), Fish 버튼이 이미 Exit면 둘 다 안 누른다.
+                local function clickCloseXIfAny(img1)
+                    local closeBtn = findCloseButtonNear(img1)
+                    if closeBtn and closeBtn.Parent and closeBtn.Visible and closeBtn.AbsoluteSize.X > 0 then
+                        clickExactly(closeBtn)
+                        return true
+                    end
+                    return false
+                end
+
                 local function tryClickCastButtonIn(img1)
                     local btn = findCastButtonIn(img1)
                     if not btn then return false end
@@ -10364,14 +10376,26 @@ local function updateAutoFishState()
                     if isExitText(btn) then return true end -- 이미 던진 상태
                     local before = textSignature(btn)
                     local start = tick()
-                    while Settings.Sols.autoFishActive and tick() - start < 6 do
+                    -- ✅ [사용자 요청] 시간 제한 없음 - Fish가 눌린 게 확인될 때까지 계속 X -> Fish 반복
+                    -- (낚시가 꺼지면 바로 멈춤)
+                    while Settings.Sols.autoFishActive do
                         if not btn.Parent then
                             btn = findCastButtonIn(img1)
                             if not btn then return false end
                             lastCastButton = btn
-                            before = textSignature(btn)
+                        end
+                        if not castDebugLogged and tick() - start > 10 then
+                            castDebugLogged = true
+                            warn("[낚시] 10초째 Fish가 안 눌림 (계속 시도 중) - 버튼: " .. btn:GetFullName()
+                                .. " / 글자: " .. textSignature(btn))
                         end
                         if isExitText(btn) then return true end
+                        -- X 먼저 (창이 남아 있으면 닫기) -> 그 뒤 글자 상태를 다시 기록하고 Fish
+                        if clickCloseXIfAny(img1) then
+                            task.wait(0.05)
+                            if isExitText(btn) then return true end
+                        end
+                        before = textSignature(btn)
                         clickExactly(btn)
                         local t = tick()
                         while tick() - t < 0.35 do
@@ -10383,12 +10407,7 @@ local function updateAutoFishState()
                             end
                         end
                     end
-                    if not castDebugLogged then
-                        castDebugLogged = true
-                        warn("[낚시] Fish 버튼을 눌러도 글자가 안 바뀜 - 버튼: " .. btn:GetFullName()
-                            .. " / 글자: " .. textSignature(btn))
-                    end
-                    return false
+                    return false -- 낚시가 꺼짐
                 end
 
                 local function doFlexibility()
