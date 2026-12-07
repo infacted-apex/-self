@@ -109,6 +109,8 @@ if getgenv then
     getgenv().FishRestartRequested = false
     getgenv().MemoryMatchWantsSlot = false
     getgenv().PotionCraftWantsSlot = false
+    getgenv().AuraManageWantsSlot = false
+    getgenv()._PotionCraftOverride = nil
     getgenv().AutoItemUseWantsSlot = false
     getgenv().MerchantBuyWantsSlot = false
     getgenv().OrbHuntWantsSlot = false
@@ -414,6 +416,8 @@ local Settings = {
         popCyberspace = true,
         memoryMatchExcludedItems = {}, -- 메모리 매치 제외 아이템 (ImageID -> true)
         autoPotionCraft = false,       -- 포션 자동 제작
+        autoHeavenlyCraft = false,     -- ✅ Heavenly Potion 자동 제작 (5분마다 재료 확인)
+        heavenlyAutoDelete = false,    -- ✅ Heavenly 재료 중 남는 Quartz / Powered 자동 삭제
         -- ✅ [사용자 요청] 상인 자동 구매 - 'Mari'/'Jester' 상인이 도착하면 자동으로
         -- 텔레포트해서 사용자가 선택한 아이템들을 구매한다.
         autoMerchantBuy = false,
@@ -500,6 +504,7 @@ local MacroPriority = {
         MemoryMatch = false,
         AutoItemUse = false,
         PotionCraft = false,
+        AuraManage = false,
         MerchantBuy = false,
         AutoMinigame = false,
         AutoSeaItemCollect = false,
@@ -782,6 +787,7 @@ local function IsAnySingleActionSignaled()
         or IsMerchantBuySignaled() or IsAutoMinigameSignaled() or IsAutoSeaItemCollectSignaled()
         or (getgenv()._IsOrbHuntSignaled ~= nil and getgenv()._IsOrbHuntSignaled()) -- 2026 Halloween 오브 사냥
         or IsBloodRainSignaled() -- 2026 Halloween 블러드 레인 자동 생성
+        or (getgenv()._IsAuraManageSignaled ~= nil and getgenv()._IsAuraManageSignaled()) -- Heavenly Potion 자동 제작
 end
 
 -- 낚시가 "단일성 행동" 신호에게 자리를 양보(대기)하는 통합 함수.
@@ -1444,6 +1450,7 @@ do
         MemoryMatch = "메모리 매치",
         AutoItemUse = "아이템 사용",
         PotionCraft = "포션 제작",
+        AuraManage = "Heavenly Potion 제작",
         MerchantBuy = "상인 자동 구매",
         AutoMinigame = "오토 미니게임",
         AutoSeaItemCollect = "바다 아이템 자동 수집",
@@ -1659,6 +1666,7 @@ do
                 local singleNames = {}
                 if Settings.Sols.autoMemoryMatch then table.insert(singleNames, "메모리 매치") end
                 if Settings.Sols.autoPotionCraft then table.insert(singleNames, "포션 자동 제작") end
+                if Settings.Sols.autoHeavenlyCraft then table.insert(singleNames, "Heavenly Potion 자동 제작") end
                 if Settings.Sols.autoBiomeUseReady then table.insert(singleNames, "아이템 사용") end
                 -- ✅ [치명적 버그 수정] "현재 켜져있는 기능"에 상인 자동 구매가 안 뜨던 문제 - 이
                 -- 목록을 만드는 로직에 상인 자동 구매를 확인하는 코드가 누락되어 있었음.
@@ -5142,6 +5150,12 @@ end
 -- 때까지 계속 진행되던 문제(사용자 요청)의 원인이 바로 이 확인이 이동 함수 내부에
 -- 전혀 없었기 때문이었음.
 local function IsPotionCraftToggleOff()
+    -- ✅ Heavenly Potion 자동 제작이 포션 제작 흐름을 빌려 쓰는 동안(그 스레드 안에서만)은
+    -- 그 기능의 토글 기준으로 판단한다
+    local ov = getgenv()._PotionCraftOverride
+    if ov and ov.thread == coroutine.running() then
+        return not ov.isOn()
+    end
     return not (Settings.Sols.autoPotionCraft and Settings.Sols.masterMacroEnabled)
 end
 
@@ -5237,6 +5251,26 @@ local function FindPotionCraftTargetButton(rootFrame)
                             if itemContainer then
                                 itemFound = true
                                 local btnCount = 0
+                                -- ✅ Heavenly Potion 자동 제작: 색 대신 포션 이름으로 고른다
+                                local ov = getgenv()._PotionCraftOverride
+                                local wantName = ov and ov.thread == coroutine.running() and ov.targetName
+                                if wantName then
+                                    local want = wantName:lower()
+                                    for _, btn in ipairs(itemContainer:GetDescendants()) do
+                                        if btn:IsA("ImageButton") then
+                                            for _, t in ipairs(btn:GetDescendants()) do
+                                                if (t:IsA("TextLabel") or t:IsA("TextButton"))
+                                                    and t.Text:gsub("<[^>]->", ""):gsub("^%s+", ""):gsub("%s+$", ""):lower() == want then
+                                                    return btn, viewport, itemContainer
+                                                end
+                                            end
+                                            if btn.Name:lower() == want then
+                                                return btn, viewport, itemContainer
+                                            end
+                                        end
+                                    end
+                                    return nil, nil, nil
+                                end
                                 for _, btn in ipairs(itemContainer:GetDescendants()) do
                                     if btn:IsA("ImageButton") then
                                         btnCount = btnCount + 1
@@ -5373,6 +5407,11 @@ do
     -- 이제 재시도가 필요하면 "retry"(이동 실패) / "retry_emergency"(Emergency 후 재시작)를
     -- 반환하고, 아래 RunAutoPotionCraft가 반복 횟수를 제한해서 다시 부른다.
     local function PotionCraftAttempt()
+        -- ✅ Heavenly Potion 제작이 이 흐름을 쓰는 중이면, 다른 스레드(일반 포션 자동 제작)는 끼어들지 않음
+        local ov = getgenv()._PotionCraftOverride
+        if ov and ov.thread ~= coroutine.running() then
+            return
+        end
         if not CanStartMacro("PotionCraft") then
             return
         end
@@ -9082,6 +9121,347 @@ RegisterSingleAction({
     end
 })
 
+-- =============================
+-- [ Heavenly Potion 자동 제작 + 남는 재료 자동 삭제 ]
+-- =============================
+-- ✅ [사용자 요청] 5분마다 Aura Storage(Regular 탭)를 열어서 재료 아우라 개수를 센다.
+--   - Heavenly Potion 재료: Celestial x2 / Exotic x2 / Powered x2 / Quartz x5
+--   - 재료가 다 있으면 포션 자동 제작과 같은 방식(가마솥 -> Heavenly Potion 선택 -> Open Recipe ->
+--     Add everything 등 클릭)으로 한 번 제작한다.
+--   - "남는 재료 자동 삭제"가 켜져 있으면, 뽑히기 쉬운 재료가 레시피의 2배를 넘을 때
+--     2배만 남기고 지운다: Quartz 10개, Powered 4개까지만 남김.
+--     Celestial / Exotic은 희귀해서 절대 지우지 않는다.
+--   - 아우라 하나는 Storage에 아이콘 하나로 따로따로 들어 있다 (Quartz 7개 = Quartz 아이콘 7개).
+-- 삭제 순서 (사용자 영상 기준): 아우라 클릭 -> 왼쪽 패널의 Remove 버튼 -> 경고 창의 Remove.
+-- 안전장치:
+--   - 삭제 대상은 아래 DELETE_KEEP에 있는 이름만. 경고 창 문구에 그 이름이 들어 있을 때만 확인을 누름
+--   - 장착 중인 아우라(버튼 글자가 Unequip)는 안 지움
+--   - 지운 뒤 다시 세서 실제로 줄었는지 확인, 안 줄면 그 아이콘은 건너뜀 (잠긴 아우라 등)
+local HEAVENLY_RECIPE = { Celestial = 2, Exotic = 2, Powered = 2, Quartz = 5 }
+local HEAVENLY_RECIPE_ORDER = { "Celestial", "Exotic", "Powered", "Quartz" }
+local HEAVENLY_DELETE_KEEP = { Quartz = 10, Powered = 4 } -- 레시피의 2배. Celestial/Exotic은 여기 넣지 말 것
+local HEAVENLY_CHECK_INTERVAL = 300 -- 5분
+local HEAVENLY_POTION_NAME = "Heavenly Potion"
+
+do
+    local nextCheckAt = 0
+    local busy = false
+
+    local function featureOn()
+        return Settings.Sols.autoHeavenlyCraft and Settings.Sols.masterMacroEnabled
+    end
+
+    local function isSignaled()
+        if not featureOn() then return false end
+        if busy or MacroPriority.IsActive.AuraManage then return true end
+        return tick() >= nextCheckAt
+    end
+    getgenv()._IsAuraManageSignaled = isSignaled
+
+    local function hlog(msg) print("[Heavenly] " .. tostring(msg)) end
+    local function hwarn(msg) warn("[Heavenly] " .. tostring(msg)) end
+
+    local function shown(gui)
+        local node = gui
+        while node and node ~= LocalPlayer.PlayerGui do
+            if node:IsA("GuiObject") and not node.Visible then return false end
+            if node:IsA("LayerCollector") and not node.Enabled then return false end
+            node = node.Parent
+        end
+        return node ~= nil and gui.AbsoluteSize.X > 0
+    end
+
+    local function sizeIs(gui, xs, ys)
+        return math.abs(gui.Size.X.Scale - xs) < 0.0001 and math.abs(gui.Size.Y.Scale - ys) < 0.0001
+    end
+
+    local function getAuraStorage()
+        local mi = LocalPlayer.PlayerGui:FindFirstChild("MainInterface")
+        return mi and FindFrameByDescendantLabelText(mi, "Aura Storage")
+    end
+
+    local function findRegularTab(auraStorage)
+        local tabFrame = FindChildByPosition(auraStorage, "Frame", 0.995000005, 0.0900000036)
+        if not tabFrame then return nil end
+        local btn = FindChildByPosition(tabFrame, "ImageButton", 0, 0)
+        if btn then return btn end
+        for _, d in ipairs(tabFrame:GetDescendants()) do
+            if d:IsA("ImageButton") and math.abs(d.Position.X.Scale) < 0.0001 and math.abs(d.Position.Y.Scale) < 0.0001 then
+                return d
+            end
+        end
+        return nil
+    end
+
+    local function getAuraList(auraStorage)
+        local best = nil
+        for _, d in ipairs(auraStorage:GetDescendants()) do
+            if d:IsA("ScrollingFrame") and d.Visible then
+                if not best or #d:GetChildren() > #best:GetChildren() then best = d end
+            end
+        end
+        return best
+    end
+
+    -- 재료 이름별 아이콘(버튼) 목록. 이름(Name) 또는 글자(Text)가 정확히 같은 것만 센다.
+    local function scanRecipeAuras(list)
+        local found, seen = {}, {}
+        for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do found[name] = {} end
+        for _, d in ipairs(list:GetDescendants()) do
+            local name = nil
+            if HEAVENLY_RECIPE[d.Name] then
+                name = d.Name
+            elseif (d:IsA("TextLabel") or d:IsA("TextButton")) and HEAVENLY_RECIPE[d.Text] then
+                name = d.Text
+            end
+            if name then
+                local node = d
+                while node and node ~= list do
+                    if node:IsA("GuiButton") then
+                        if not seen[node] then
+                            seen[node] = true
+                            table.insert(found[name], node)
+                        end
+                        break
+                    end
+                    node = node.Parent
+                end
+            end
+        end
+        return found
+    end
+
+    -- 왼쪽 패널의 버튼들: Frame(Size 0.29,0.9) -> Frame(Size 1,0.4) -> Frame -> ImageButton
+    --   Remove = Position {0.5,0.5}, Equip/Unequip = Position {0.5,0.125}
+    local function getLeftPanelButtons(auraStorage)
+        for _, outer in ipairs(auraStorage:GetChildren()) do
+            if outer:IsA("Frame") and sizeIs(outer, 0.289999992, 0.899999976) then
+                for _, mid in ipairs(outer:GetChildren()) do
+                    if mid:IsA("Frame") and sizeIs(mid, 1, 0.400000006) then
+                        for _, inner in ipairs(mid:GetChildren()) do
+                            if inner:IsA("Frame") then
+                                local removeBtn = FindChildByPosition(inner, "ImageButton", 0.5, 0.5)
+                                if removeBtn then
+                                    return removeBtn, FindChildByPosition(inner, "ImageButton", 0.5, 0.125)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local function buttonLabel(btn)
+        if not btn then return "" end
+        local label = btn:FindFirstChildWhichIsA("TextLabel", true)
+        return label and label.Text or ""
+    end
+
+    -- 경고 창: Aura Storage -> ImageButton -> ... -> Frame(Position 0.5,0.7) -> Frame(Position 0.235,0.5) = Remove
+    local function findRemoveConfirm(auraStorage)
+        for _, top in ipairs(auraStorage:GetChildren()) do
+            if top:IsA("ImageButton") then
+                for _, f in ipairs(top:GetDescendants()) do
+                    if f:IsA("Frame") and math.abs(f.Position.X.Scale - 0.5) < 0.0001
+                        and math.abs(f.Position.Y.Scale - 0.699999988) < 0.0001 then
+                        local confirm = FindChildByPosition(f, "Frame", 0.234999999, 0.5)
+                        if confirm then return confirm, top end
+                    end
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local function dialogMentions(dialogRoot, auraName)
+        local want = ('"' .. auraName .. '"'):lower()
+        for _, d in ipairs(dialogRoot:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Visible then
+                local t = d.Text:gsub("<[^>]->", ""):lower()
+                if t:find(want, 1, true) then return true end
+            end
+        end
+        return false
+    end
+
+    local function cancelDialog(dialogRoot)
+        for _, d in ipairs(dialogRoot:GetDescendants()) do
+            if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:gsub("%s+", ""):lower() == "cancel" then
+                local target = d.Parent and d.Parent:IsA("GuiObject") and d.Parent or d
+                clickExactly(target)
+                return
+            end
+        end
+    end
+
+    local function canProceed()
+        return featureOn() and not Settings.Emergency
+    end
+
+    -- 아이콘 하나 지우기. 성공하면 true
+    local function deleteOne(auraStorage, itemBtn, auraName)
+        if not (itemBtn and itemBtn.Parent) then return false end
+        clickExactly(itemBtn)
+        task.wait(0.4)
+        local removeBtn, equipBtn = getLeftPanelButtons(auraStorage)
+        if not removeBtn then
+            hwarn("Remove 버튼을 못 찾음")
+            return false
+        end
+        if buttonLabel(equipBtn) == "Unequip" then
+            return false -- 장착 중인 아우라는 안 지움
+        end
+        clickExactly(removeBtn)
+
+        -- 경고 창이 뜰 때까지 최대 2초
+        local confirm, dialogRoot = nil, nil
+        local t0 = tick()
+        while tick() - t0 < 2 do
+            confirm, dialogRoot = findRemoveConfirm(auraStorage)
+            if confirm and shown(confirm) then break end
+            confirm = nil
+            task.wait(0.1)
+        end
+        if not confirm then return false end -- 잠긴 아우라 등
+
+        if not dialogMentions(dialogRoot, auraName) then
+            hwarn("경고 창 문구에 " .. auraName .. " 이(가) 없어서 취소함")
+            cancelDialog(dialogRoot)
+            task.wait(0.3)
+            return false
+        end
+        clickExactly(confirm)
+        task.wait(0.6)
+        return true
+    end
+
+    local function manageAuras()
+        local auraStorage = getAuraStorage()
+        if not auraStorage then
+            hwarn("Aura Storage 창을 찾지 못함")
+            return false
+        end
+        local wasOpen = auraStorage.Visible
+        local craftable = false
+        local ok, err = pcall(function()
+            auraStorage.Visible = true
+            task.wait(0.5)
+            local tab = findRegularTab(auraStorage)
+            if tab then
+                clickExactly(tab)
+                task.wait(0.6)
+            end
+            local list = getAuraList(auraStorage)
+            if not list then
+                hwarn("아우라 목록을 찾지 못함")
+                return
+            end
+
+            local found = scanRecipeAuras(list)
+            local parts = {}
+            for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do
+                table.insert(parts, name .. " " .. #found[name] .. "/" .. HEAVENLY_RECIPE[name])
+            end
+            hlog("재료: " .. table.concat(parts, ", "))
+
+            -- 남는 재료 삭제 (Quartz / Powered만)
+            if Settings.Sols.heavenlyAutoDelete then
+                for name, keep in pairs(HEAVENLY_DELETE_KEEP) do
+                    local skip = {}
+                    local failures = 0
+                    while canProceed() and failures < 3 do
+                        found = scanRecipeAuras(list)
+                        local items = found[name]
+                        if #items <= keep then break end
+                        -- 뒤쪽 아이콘부터, 건너뛴 것 빼고 하나 고름
+                        local target = nil
+                        for i = #items, 1, -1 do
+                            if not skip[items[i]] then target = items[i] break end
+                        end
+                        if not target then break end
+                        SetCurrentAction(string.format("Heavenly Potion - %s 정리 중 (%d개 -> %d개)", name, #items, keep))
+                        local before = #items
+                        local deleted = deleteOne(auraStorage, target, name)
+                        local after = #scanRecipeAuras(list)[name]
+                        if deleted and after < before then
+                            hlog(name .. " 1개 삭제 (" .. after .. "개 남음)")
+                        else
+                            skip[target] = true
+                            failures = failures + 1
+                        end
+                    end
+                end
+                found = scanRecipeAuras(list)
+            end
+
+            craftable = true
+            for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do
+                if #found[name] < HEAVENLY_RECIPE[name] then craftable = false end
+            end
+        end)
+        if auraStorage.Parent and not wasOpen then auraStorage.Visible = false end
+        if not ok then hwarn("확인 중 오류: " .. tostring(err)) end
+        return ok and craftable
+    end
+
+    local function run()
+        busy = true
+        nextCheckAt = tick() + HEAVENLY_CHECK_INTERVAL
+        local craftable = false
+
+        if CanStartMacro("AuraManage") then
+            StartMacro("AuraManage")
+            SetCurrentAction("Heavenly Potion - 아우라 재료 확인 중")
+            local ok, res = pcall(manageAuras)
+            craftable = ok and res == true
+            if not ok then hwarn("오류: " .. tostring(res)) end
+            SetCurrentAction("")
+            StopMacro("AuraManage")
+        end
+
+        -- 재료가 다 있으면 포션 자동 제작 흐름으로 Heavenly Potion을 한 번 제작
+        -- (_PotionCraftOverride: 이 스레드에서 도는 포션 제작만 Heavenly Potion을 이름으로 고르고,
+        --  토글 확인도 이 기능 기준으로 함)
+        if craftable and featureOn() and not Settings.Emergency then
+            hlog("재료가 다 있음 - Heavenly Potion 제작 시작")
+            getgenv()._PotionCraftOverride = {
+                thread = coroutine.running(),
+                targetName = HEAVENLY_POTION_NAME,
+                isOn = featureOn,
+            }
+            local ok2, err2 = pcall(RunAutoPotionCraft)
+            getgenv()._PotionCraftOverride = nil
+            if not ok2 then hwarn("제작 오류: " .. tostring(err2)) end
+            if MacroPriority.IsActive.PotionCraft then StopMacro("PotionCraft") end
+            SetCurrentAction("")
+        end
+
+        busy = false
+        getgenv().AuraManageWantsSlot = false
+        -- ⚠️ 여기서 StartMacro("Fishing")을 부르지 않는다 (RegisterSingleAction 규칙 2)
+    end
+
+    RegisterSingleAction({
+        name = "AuraManage",
+        signalFlagName = "AuraManageWantsSlot",
+        logName = "Heavenly Potion 자동 제작",
+        forceInitialRun = false,
+        isEnabled = featureOn,
+        isSignaled = function()
+            local s = isSignaled()
+            if s then getgenv().AuraManageWantsSlot = true end
+            return s
+        end,
+        run = run,
+        onDisable = function()
+            busy = false
+            nextCheckAt = 0 -- 다시 켜면 바로 한 번 확인
+        end,
+    })
+end
+
 -- === [UI 로딩 번쩍임 원천 차단 및 숨김 시스템] ===
 
 getgenv().TriggerUIHide = function(customImageId, onShowCallback)
@@ -11660,6 +12040,25 @@ FeatureTab.Toggle({
     Enabled = Settings.Sols.autoPotionCraft,
     Callback = function(v)
         Settings.Sols.autoPotionCraft = v
+    end
+})
+
+-- ✅ [사용자 요청] Heavenly Potion 자동 제작 (5분마다 Aura Storage에서 재료 확인 -> 다 있으면 제작)
+FeatureTab.Toggle({
+    Text = "Heavenly Potion 자동 제작",
+    Enabled = Settings.Sols.autoHeavenlyCraft,
+    Callback = function(v)
+        Settings.Sols.autoHeavenlyCraft = v
+    end
+})
+
+-- ✅ [사용자 요청] 재료가 레시피의 2배를 넘으면 지움 (Quartz 10개 / Powered 4개까지만 남김,
+-- Celestial / Exotic은 절대 안 지움). Heavenly Potion 자동 제작이 켜져 있을 때만 동작.
+FeatureTab.Toggle({
+    Text = "Heavenly 남는 재료 자동 삭제",
+    Enabled = Settings.Sols.heavenlyAutoDelete,
+    Callback = function(v)
+        Settings.Sols.heavenlyAutoDelete = v
     end
 })
 
