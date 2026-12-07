@@ -5582,6 +5582,7 @@ do
         end
 
         -- 오퍼 패턴: 세 번의 클릭 ({0,0} -> 0.25초 -> {1,0} -> 0.25초 -> {0,0})
+        -- (Heavenly Potion 자동 제작일 때는 앞의 두 번만)
         rootFrame = GetPotionCraftRootFrame(GetPotionCraftScreenGui())
         local stepContainer = FindRecipeStepContainer(rootFrame)
         if stepContainer then
@@ -5598,13 +5599,18 @@ do
                 SetCurrentAction("포션 제작 - 클릭 2번")
                 clickExactly(btnB)
             end
-            task.wait(0.25)
+            -- ✅ [사용자 요청] Heavenly Potion 자동 제작은 2번만 누른다 (Add everything -> Craft)
+            local ovCraft = getgenv()._PotionCraftOverride
+            local twoClicksOnly = ovCraft and ovCraft.thread == coroutine.running()
+            if not twoClicksOnly then
+                task.wait(0.25)
 
-            stepContainer = FindRecipeStepContainer(GetPotionCraftRootFrame(GetPotionCraftScreenGui()))
-            local btnC = stepContainer and FindImageButtonByPosition(stepContainer, 0, 0)
-            if btnC then
-                SetCurrentAction("포션 제작 - 클릭 3번")
-                clickExactly(btnC)
+                stepContainer = FindRecipeStepContainer(GetPotionCraftRootFrame(GetPotionCraftScreenGui()))
+                local btnC = stepContainer and FindImageButtonByPosition(stepContainer, 0, 0)
+                if btnC then
+                    SetCurrentAction("포션 제작 - 클릭 3번")
+                    clickExactly(btnC)
+                end
             end
         end
 
@@ -9125,7 +9131,7 @@ RegisterSingleAction({
 -- [ Heavenly Potion 자동 제작 + 남는 재료 자동 삭제 ]
 -- =============================
 -- ✅ [사용자 요청] 5분마다 Aura Storage(Regular 탭)를 열어서 재료 아우라 개수를 센다.
---   - Heavenly Potion 재료: Celestial x2 / Exotic x2 / Powered x2 / Quartz x5
+--   - Heavenly Potion 재료: Celestial x2 / Exotic x1 / Powered x2 / Quartz x5
 --   - 재료가 다 있으면 포션 자동 제작과 같은 방식(가마솥 -> Heavenly Potion 선택 -> Open Recipe ->
 --     Add everything 등 클릭)으로 한 번 제작한다.
 --   - "남는 재료 자동 삭제"가 켜져 있으면, 뽑히기 쉬운 재료가 레시피의 2배를 넘을 때
@@ -9137,7 +9143,7 @@ RegisterSingleAction({
 --   - 삭제 대상은 아래 DELETE_KEEP에 있는 이름만. 경고 창 문구에 그 이름이 들어 있을 때만 확인을 누름
 --   - 장착 중인 아우라(버튼 글자가 Unequip)는 안 지움
 --   - 지운 뒤 다시 세서 실제로 줄었는지 확인, 안 줄면 그 아이콘은 건너뜀 (잠긴 아우라 등)
-local HEAVENLY_RECIPE = { Celestial = 2, Exotic = 2, Powered = 2, Quartz = 5 }
+local HEAVENLY_RECIPE = { Celestial = 2, Exotic = 1, Powered = 2, Quartz = 5 } -- ✅ Exotic은 1개
 local HEAVENLY_RECIPE_ORDER = { "Celestial", "Exotic", "Powered", "Quartz" }
 local HEAVENLY_DELETE_KEEP = { Quartz = 10, Powered = 4 } -- 레시피의 2배. Celestial/Exotic은 여기 넣지 말 것
 local HEAVENLY_CHECK_INTERVAL = 300 -- 5분
@@ -9193,14 +9199,10 @@ do
         return nil
     end
 
+    -- ✅ [사용자 요청] 개수 확인은 창을 열지 않고 한다 (창이 닫혀 있어도 목록 UI는 그대로 있음).
+    -- 탭과 상관없이 Aura Storage 안의 모든 목록(ScrollingFrame)을 함께 센다.
     local function getAuraList(auraStorage)
-        local best = nil
-        for _, d in ipairs(auraStorage:GetDescendants()) do
-            if d:IsA("ScrollingFrame") and d.Visible then
-                if not best or #d:GetChildren() > #best:GetChildren() then best = d end
-            end
-        end
-        return best
+        return auraStorage
     end
 
     -- 재료 이름별 아이콘(버튼) 목록. 이름(Name) 또는 글자(Text)가 정확히 같은 것만 센다.
@@ -9214,7 +9216,7 @@ do
             elseif (d:IsA("TextLabel") or d:IsA("TextButton")) and HEAVENLY_RECIPE[d.Text] then
                 name = d.Text
             end
-            if name then
+            if name and d:FindFirstAncestorWhichIsA("ScrollingFrame") then
                 local node = d
                 while node and node ~= list do
                     if node:IsA("GuiButton") then
@@ -9260,27 +9262,63 @@ do
     end
 
     -- 경고 창: Aura Storage -> ImageButton -> ... -> Frame(Position 0.5,0.7) -> Frame(Position 0.235,0.5) = Remove
+    local function normText(t)
+        return (tostring(t or ""):gsub("<[^>]->", ""):lower():gsub("[^%w]", ""))
+    end
+
+    -- 경고 창 찾기: "[ Warning ]" 글자가 보이는 UI 묶음
+    local function findWarningDialog(auraStorage)
+        for _, d in ipairs(auraStorage:GetDescendants()) do
+            if d:IsA("TextLabel") and normText(d.Text) == "warning" and shown(d) then
+                -- Aura Storage 바로 아래 자식까지 올라가서 그걸 경고 창 묶음으로 봄
+                local node = d
+                while node.Parent and node.Parent ~= auraStorage do node = node.Parent end
+                return node
+            end
+        end
+        return nil
+    end
+
+    -- ✅ [버그 수정] 경고 창의 Remove를 못 찾던 문제: 알려준 경로(Position 0.5,0.7 -> 0.235,0.5)로
+    -- 먼저 찾고, 없으면 경고 창 안에서 글자가 "Remove"인 버튼을 찾는다.
     local function findRemoveConfirm(auraStorage)
+        local dialog = findWarningDialog(auraStorage)
+        local roots = {}
+        if dialog then table.insert(roots, dialog) end
         for _, top in ipairs(auraStorage:GetChildren()) do
-            if top:IsA("ImageButton") then
-                for _, f in ipairs(top:GetDescendants()) do
-                    if f:IsA("Frame") and math.abs(f.Position.X.Scale - 0.5) < 0.0001
-                        and math.abs(f.Position.Y.Scale - 0.699999988) < 0.0001 then
-                        local confirm = FindChildByPosition(f, "Frame", 0.234999999, 0.5)
-                        if confirm then return confirm, top end
-                    end
+            if top:IsA("ImageButton") and top ~= dialog then table.insert(roots, top) end
+        end
+        for _, root in ipairs(roots) do
+            for _, f in ipairs(root:GetDescendants()) do
+                if f:IsA("Frame") and math.abs(f.Position.X.Scale - 0.5) < 0.0001
+                    and math.abs(f.Position.Y.Scale - 0.699999988) < 0.0001 then
+                    local confirm = FindChildByPosition(f, "Frame", 0.234999999, 0.5)
+                        or FindChildByPosition(f, "ImageButton", 0.234999999, 0.5)
+                        or FindChildByPosition(f, "TextButton", 0.234999999, 0.5)
+                    if confirm and shown(confirm) then return confirm, root end
+                end
+            end
+        end
+        if dialog then
+            for _, d in ipairs(dialog:GetDescendants()) do
+                if (d:IsA("TextLabel") or d:IsA("TextButton")) and normText(d.Text) == "remove" and shown(d) then
+                    local target = d
+                    if d:IsA("TextLabel") and d.Parent and d.Parent:IsA("GuiObject") then target = d.Parent end
+                    return target, dialog
                 end
             end
         end
         return nil, nil
     end
 
+    -- 경고 창 문구("Are you sure you want to delete "Quartz"?")에 그 아우라 이름이 있는지
+    -- (따옴표 모양이 달라도 되게 글자/숫자만 남기고 비교)
     local function dialogMentions(dialogRoot, auraName)
-        local want = ('"' .. auraName .. '"'):lower()
+        local want = normText(auraName)
         for _, d in ipairs(dialogRoot:GetDescendants()) do
             if d:IsA("TextLabel") and d.Visible then
-                local t = d.Text:gsub("<[^>]->", ""):lower()
-                if t:find(want, 1, true) then return true end
+                local t = normText(d.Text)
+                if t:find("delete", 1, true) and t:sub(-#want) == want then return true end
             end
         end
         return false
@@ -9301,10 +9339,53 @@ do
     end
 
     -- 아이콘 하나 지우기. 성공하면 true
+    -- ✅ [버그 수정] 목록 아래쪽(스크롤해야 보이는) 아이콘을 그냥 누르면 화면 밖을 눌러서
+    -- 엉뚱한 아우라가 선택되고, 경고 창 이름이 달라 취소 -> 3번 실패 -> 포기를 반복했다.
+    -- 이제 누르기 전에 그 아이콘이 보이게 스크롤하고, 누른 뒤 왼쪽 패널 제목이 그 이름인지 확인한다.
+    local function scrollIntoView(item)
+        local sf = item:FindFirstAncestorWhichIsA("ScrollingFrame")
+        if not sf then return true end
+        local function inView()
+            local c = item.AbsolutePosition + item.AbsoluteSize / 2
+            local p, z = sf.AbsolutePosition, sf.AbsoluteSize
+            return c.X >= p.X and c.X <= p.X + z.X and c.Y >= p.Y and c.Y <= p.Y + z.Y
+        end
+        if inView() then return true end
+        local targetY = item.AbsolutePosition.Y - sf.AbsolutePosition.Y + sf.CanvasPosition.Y
+            - sf.AbsoluteSize.Y / 2 + item.AbsoluteSize.Y / 2
+        sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, math.max(0, targetY))
+        task.wait(0.2)
+        return inView()
+    end
+
+    -- 왼쪽 패널(Size 0.29,0.9)에 지금 선택된 아우라 이름이 떠 있는지
+    local function selectedAuraIs(auraStorage, auraName)
+        local want = normText(auraName)
+        for _, outer in ipairs(auraStorage:GetChildren()) do
+            if outer:IsA("Frame") and sizeIs(outer, 0.289999992, 0.899999976) then
+                for _, d in ipairs(outer:GetDescendants()) do
+                    if d:IsA("TextLabel") and d.Visible and normText(d.Text) == want then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
     local function deleteOne(auraStorage, itemBtn, auraName)
         if not (itemBtn and itemBtn.Parent) then return false end
+        if not scrollIntoView(itemBtn) then return false end
         clickExactly(itemBtn)
         task.wait(0.4)
+        if not selectedAuraIs(auraStorage, auraName) then
+            -- 한 번 더 눌러 봄
+            clickExactly(itemBtn)
+            task.wait(0.4)
+            if not selectedAuraIs(auraStorage, auraName) then
+                return false
+            end
+        end
         local removeBtn, equipBtn = getLeftPanelButtons(auraStorage)
         if not removeBtn then
             hwarn("Remove 버튼을 못 찾음")
@@ -9320,11 +9401,13 @@ do
         local t0 = tick()
         while tick() - t0 < 2 do
             confirm, dialogRoot = findRemoveConfirm(auraStorage)
-            if confirm and shown(confirm) then break end
-            confirm = nil
+            if confirm then break end
             task.wait(0.1)
         end
-        if not confirm then return false end -- 잠긴 아우라 등
+        if not confirm then
+            hwarn("경고 창의 Remove 버튼을 못 찾음")
+            return false
+        end
 
         if not dialogMentions(dialogRoot, auraName) then
             hwarn("경고 창 문구에 " .. auraName .. " 이(가) 없어서 취소함")
@@ -9333,8 +9416,27 @@ do
             return false
         end
         clickExactly(confirm)
-        task.wait(0.6)
+        -- 경고 창이 닫힐 때까지 최대 1.5초 (안 닫히면 한 번 더)
+        local t1 = tick()
+        while tick() - t1 < 1.5 do
+            task.wait(0.1)
+            if not findWarningDialog(auraStorage) then break end
+            if tick() - t1 > 0.7 then
+                local again = findRemoveConfirm(auraStorage)
+                if again then clickExactly(again) end
+            end
+        end
+        task.wait(0.3)
         return true
+    end
+
+    local function countRecipe(auraStorage)
+        local found = scanRecipeAuras(auraStorage)
+        local parts = {}
+        for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do
+            table.insert(parts, name .. " " .. #found[name] .. "/" .. HEAVENLY_RECIPE[name])
+        end
+        return found, table.concat(parts, ", ")
     end
 
     local function manageAuras()
@@ -9343,67 +9445,84 @@ do
             hwarn("Aura Storage 창을 찾지 못함")
             return false
         end
-        local wasOpen = auraStorage.Visible
-        local craftable = false
-        local ok, err = pcall(function()
-            auraStorage.Visible = true
-            task.wait(0.5)
-            local tab = findRegularTab(auraStorage)
-            if tab then
-                clickExactly(tab)
-                task.wait(0.6)
-            end
-            local list = getAuraList(auraStorage)
-            if not list then
-                hwarn("아우라 목록을 찾지 못함")
-                return
-            end
 
-            local found = scanRecipeAuras(list)
-            local parts = {}
-            for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do
-                table.insert(parts, name .. " " .. #found[name] .. "/" .. HEAVENLY_RECIPE[name])
-            end
-            hlog("재료: " .. table.concat(parts, ", "))
+        -- 1) 개수 확인 (창을 열지 않음)
+        local found, summary = countRecipe(auraStorage)
+        hlog("재료: " .. summary)
 
-            -- 남는 재료 삭제 (Quartz / Powered만)
+        -- 2) 남는 재료 삭제 (Quartz / Powered만) - 지울 게 있을 때만 창을 연다
+        local needDelete = false
+        local overLimit = false
+        for name, keep in pairs(HEAVENLY_DELETE_KEEP) do
+            if #found[name] > keep then overLimit = true end
+        end
+        if overLimit then
             if Settings.Sols.heavenlyAutoDelete then
+                needDelete = true
+            else
+                hlog("남는 재료가 있지만 \"Heavenly 남는 재료 자동 삭제\" 토글이 꺼져 있어서 안 지움")
+            end
+        end
+        if needDelete then
+            local wasOpen = auraStorage.Visible
+            local ok, err = pcall(function()
+                auraStorage.Visible = true
+                task.wait(0.5)
+                local tab = findRegularTab(auraStorage)
+                if tab then
+                    clickExactly(tab)
+                    task.wait(0.6)
+                end
                 for name, keep in pairs(HEAVENLY_DELETE_KEEP) do
                     local skip = {}
                     local failures = 0
-                    while canProceed() and failures < 3 do
-                        found = scanRecipeAuras(list)
-                        local items = found[name]
+                    while canProceed() and failures < 5 do
+                        local items = scanRecipeAuras(auraStorage)[name]
                         if #items <= keep then break end
-                        -- 뒤쪽 아이콘부터, 건너뛴 것 빼고 하나 고름
+                        -- 화면 순서(위 -> 아래, 왼쪽 -> 오른쪽)로 정렬해서 위쪽부터 지움
+                        table.sort(items, function(a, b)
+                            local pa, pb = a.AbsolutePosition, b.AbsolutePosition
+                            if math.abs(pa.Y - pb.Y) > 2 then return pa.Y < pb.Y end
+                            return pa.X < pb.X
+                        end)
                         local target = nil
-                        for i = #items, 1, -1 do
-                            if not skip[items[i]] then target = items[i] break end
+                        for i = 1, #items do
+                            if not skip[items[i]] and items[i].Visible then target = items[i] break end
                         end
                         if not target then break end
                         SetCurrentAction(string.format("Heavenly Potion - %s 정리 중 (%d개 -> %d개)", name, #items, keep))
                         local before = #items
                         local deleted = deleteOne(auraStorage, target, name)
-                        local after = #scanRecipeAuras(list)[name]
+                        local after = #scanRecipeAuras(auraStorage)[name]
                         if deleted and after < before then
                             hlog(name .. " 1개 삭제 (" .. after .. "개 남음)")
+                            failures = 0
                         else
                             skip[target] = true
                             failures = failures + 1
                         end
                     end
                 end
-                found = scanRecipeAuras(list)
+            end)
+            if not ok then hwarn("삭제 중 오류: " .. tostring(err)) end
+            -- 경고 창이 남아 있으면 취소하고, 원래 닫혀 있었으면 창을 닫는다
+            local dialog = findWarningDialog(auraStorage)
+            if dialog then
+                cancelDialog(dialog)
+                task.wait(0.3)
             end
+            if auraStorage.Parent and not wasOpen then auraStorage.Visible = false end
+            found, summary = countRecipe(auraStorage)
+            hlog("정리 후 재료: " .. summary)
+        end
 
-            craftable = true
-            for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do
-                if #found[name] < HEAVENLY_RECIPE[name] then craftable = false end
+        -- 3) 제작 가능 여부
+        for _, name in ipairs(HEAVENLY_RECIPE_ORDER) do
+            if #found[name] < HEAVENLY_RECIPE[name] then
+                return false
             end
-        end)
-        if auraStorage.Parent and not wasOpen then auraStorage.Visible = false end
-        if not ok then hwarn("확인 중 오류: " .. tostring(err)) end
-        return ok and craftable
+        end
+        return true
     end
 
     local function run()
